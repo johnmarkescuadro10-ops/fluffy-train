@@ -1,0 +1,118 @@
+name: Render Malapit Na Ako Remotion Video (4x Parallel Full HD)
+
+on:
+  workflow_dispatch:
+    inputs:
+      concurrency:
+        description: "Remotion concurrency per runner (1-4)"
+        required: true
+        default: "4"
+      scale:
+        description: "Render scale (1 = Full HD)"
+        required: true
+        default: "1"
+      composition:
+        description: "Main video composition ID from src/Root.tsx"
+        required: true
+        default: "MalapitNaAko"
+
+jobs:
+  render-chunks:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        chunk: [0, 1, 2, 3]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Extract malapit_na_ako_project.zip
+        run: |
+          unzip -o malapit_na_ako_project.zip -d .
+
+      - name: Install dependencies and render chunk ${{ matrix.chunk }}
+        env:
+          CONCURRENCY: ${{ github.event.inputs.concurrency }}
+          SCALE: ${{ github.event.inputs.scale }}
+          COMPOSITION: ${{ github.event.inputs.composition }}
+          CHUNK: ${{ matrix.chunk }}
+        run: |
+          npm install
+          COMP_OUT=$(npx remotion compositions src/index.ts 2>&1 | sed 's/\x1b\[[0-9;]*m//g')
+          echo "$COMP_OUT"
+          TOTAL_FRAMES=$(COMP_OUT="$COMP_OUT" node -e '
+            const comp = process.env.COMPOSITION;
+            const lines = process.env.COMP_OUT.split("\n");
+            const line = lines.find(l => l.includes(comp + " ") || l.trim().startsWith(comp));
+            if (line) {
+              const m = line.match(/\b\d+x\d+\s+(\d+)/);
+              if (m) { console.log(m[1]); process.exit(0); }
+              const nums = line.match(/\b\d+\b/g);
+              if (nums && nums.length) { console.log(nums[nums.length - 1]); process.exit(0); }
+            }
+            const fs = require("fs");
+            const root = fs.readFileSync("src/Root.tsx", "utf8");
+            const dur = root.match(/durationInFrames=\{(\d+)\}/);
+            console.log(dur ? dur[1] : "2400");
+          ')
+          echo "Detected total frames for $COMPOSITION: $TOTAL_FRAMES"
+          CHUNK_SIZE=$(( (TOTAL_FRAMES + 3) / 4 ))
+          START=$(( CHUNK * CHUNK_SIZE ))
+          END=$(( START + CHUNK_SIZE - 1 ))
+          if [ "$END" -ge "$TOTAL_FRAMES" ]; then END=$(( TOTAL_FRAMES - 1 )); fi
+          if [ "$END" -lt "$START" ]; then END=$START; fi
+          echo "Rendering chunk $CHUNK: frames $START-$END"
+          mkdir -p /tmp/chunks
+          npx remotion render src/index.ts "${COMPOSITION}" /tmp/chunks/chunk-${CHUNK}.mp4 \
+            --frames=${START}-${END} \
+            --image-format=jpeg \
+            --jpeg-quality=90 \
+            --x264-preset=veryfast \
+            --crf=22 \
+            --concurrency="${CONCURRENCY:-4}" \
+            --scale="${SCALE:-1}"
+
+      - name: Upload chunk ${{ matrix.chunk }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.chunk }}
+          path: /tmp/chunks/chunk-${{ matrix.chunk }}.mp4
+
+  merge:
+    needs: render-chunks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Download all rendered chunks
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/chunks
+          merge-multiple: true
+
+      - name: Stitch chunks with FFmpeg
+        run: |
+          mkdir -p /tmp/out
+          cat << 'EOF' > /tmp/chunks/list.txt
+          file '/tmp/chunks/chunk-0.mp4'
+          file '/tmp/chunks/chunk-1.mp4'
+          file '/tmp/chunks/chunk-2.mp4'
+          file '/tmp/chunks/chunk-3.mp4'
+          EOF
+          ffmpeg -f concat -safe 0 -i /tmp/chunks/list.txt -c copy /tmp/out/malapit-na-ako-project-fhd.mp4
+
+      - name: Upload final Full HD MP4
+        uses: actions/upload-artifact@v4
+        with:
+          name: rendered-malapit-na-ako-project-fhd
+          path: /tmp/out/malapit-na-ako-project-fhd.mp4
+          
