@@ -44,7 +44,7 @@ jobs:
         run: |
           ls -la
           ZIP_FILE=$(find . -maxdepth 2 -iname "*bantay*.zip" | head -n 1)
-          echo "Found zip: $ZIP_FILE"
+          echo "Found zip: ${ZIP_FILE:-NONE}"
           test -n "$ZIP_FILE"
           unzip -o "$ZIP_FILE" -d .
 
